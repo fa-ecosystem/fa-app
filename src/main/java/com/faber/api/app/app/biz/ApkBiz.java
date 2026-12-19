@@ -1,6 +1,5 @@
 package com.faber.api.app.app.biz;
 
-import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.RandomUtil;
 import com.faber.api.app.app.entity.Apk;
@@ -223,13 +222,7 @@ public class ApkBiz extends BaseBiz<ApkMapper,Apk> {
             if (!super.updateById(apk)) throw new BuzzException("更新APP信息失败，请重试");
         }
 
-        // step 2: add apk version info
-        ApkVersion apkVersion = new ApkVersion();
-        BeanUtil.copyProperties(entity, apkVersion);
-        apkVersion.setAppId(apk.getId());
-        apkVersion.setForceUpdate(false); // 默认不强制更新
-        apkVersionBiz.save(apkVersion);
-
+        saveVersion(apk);
         return apk;
     }
 
@@ -273,21 +266,24 @@ public class ApkBiz extends BaseBiz<ApkMapper,Apk> {
         apk.setRemark(remark);
         this.updateById(apk);
 
-        // 2. save version info
-        ApkVersion apkVersion = new ApkVersion();
-        apkVersion.setAppId(apk.getId());
-        apkVersion.setApplicationId(apk.getApplicationId());
-        apkVersion.setName(apkFileInfo.getName());
-        apkVersion.setVersionCode(apkFileInfo.getVersionCode());
-        apkVersion.setVersionName(apkFileInfo.getVersionName());
-        apkVersion.setFileId(apkFileInfo.getFileId());
-        apkVersion.setSize(apkFileSave.getSize());
-        apkVersion.setIconId(apkFileInfo.getIconId());
-        apkVersion.setRemark(remark);
-        apkVersion.setForceUpdate(false);
-        apkVersionBiz.save(apkVersion);
-
+        saveVersion(apk);
         return apk;
+    }
+
+    private void saveVersion(Apk apk) {
+        // 版本主键由数据库独立生成，应用主键只用于关联。
+        ApkVersion version = new ApkVersion();
+        version.setAppId(apk.getId());
+        version.setApplicationId(apk.getApplicationId());
+        version.setName(apk.getName());
+        version.setVersionCode(apk.getVersionCode());
+        version.setVersionName(apk.getVersionName());
+        version.setFileId(apk.getFileId());
+        version.setSize(apk.getSize());
+        version.setIconId(apk.getIconId());
+        version.setRemark(apk.getRemark());
+        version.setForceUpdate(false);
+        if (!apkVersionBiz.save(version)) throw new BuzzException("保存APK版本失败，请重试");
     }
 
     public Apk getByShortCode(String shortCode) {
