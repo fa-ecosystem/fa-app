@@ -22,6 +22,7 @@ import com.faber.api.app.release.vo.req.AppReleaseAutoMatchReq;
 import com.faber.api.app.release.vo.ret.AppReleaseAutoMatchRet;
 import com.faber.api.app.release.vo.ret.AppReleaseAutoMatchPreviewRet;
 import com.faber.api.app.release.vo.ret.AppReleaseCheckRet;
+import com.faber.core.context.BaseContextHandler;
 import com.faber.core.exception.BuzzException;
 import com.faber.core.web.biz.BaseBiz;
 import jakarta.annotation.Resource;
@@ -286,14 +287,26 @@ public class AppReleaseBiz extends BaseBiz<AppReleaseMapper, AppRelease> {
 
     @Transactional(rollbackFor = Exception.class)
     public AppRelease revoke(Long id) {
-        AppRelease release = require(id);
-        if (!AppReleaseConstants.STATUS_PUBLISHED.equals(release.getStatus())) {
+        require(id);
+        if (!revokePublished(id, false)) {
             throw new BuzzException("只有已发布版本可以撤回");
         }
+        return require(id);
+    }
 
-        release.setStatus(AppReleaseConstants.STATUS_REVOKED);
-        if (!super.updateById(release)) throw new BuzzException("撤回版本失败，请重试");
-        return release;
+    /** 手动与自动撤回竞争同一次状态转换，只修改发布状态和审计字段。 */
+    private boolean revokePublished(Long id, boolean automatic) {
+        boolean login = BaseContextHandler.getLogin();
+        return lambdaUpdate()
+                .eq(AppRelease::getId, id)
+                .eq(AppRelease::getStatus, AppReleaseConstants.STATUS_PUBLISHED)
+                .eq(automatic, AppRelease::getAutoRollback, true)
+                .set(AppRelease::getStatus, AppReleaseConstants.STATUS_REVOKED)
+                .set(AppRelease::getUpdTime, new Date())
+                .set(login, AppRelease::getUpdUser, BaseContextHandler.getUserId())
+                .set(login, AppRelease::getUpdName, BaseContextHandler.getName())
+                .set(BaseContextHandler.getIp() != null, AppRelease::getUpdHost, BaseContextHandler.getIp())
+                .update();
     }
 
     public AppReleaseCheckRet checkApk(AppReleaseCheckReq request) throws IOException {
@@ -375,7 +388,6 @@ public class AppReleaseBiz extends BaseBiz<AppReleaseMapper, AppRelease> {
 
     /** 每分钟检查启用自动回滚的发布版本，达到生产异常阈值后撤回版本。 */
     @Scheduled(fixedDelayString = "${fa.app.release.rollback-check-interval-ms:60000}")
-    @Transactional(rollbackFor = Exception.class)
     public void checkAutoRollback() {
         List<AppRelease> releases = lambdaQuery()
                 .eq(AppRelease::getStatus, AppReleaseConstants.STATUS_PUBLISHED)
@@ -383,12 +395,13 @@ public class AppReleaseBiz extends BaseBiz<AppReleaseMapper, AppRelease> {
                 .list();
         Date now = new Date();
         for (AppRelease release : releases) {
-            long errorCount = countProductionErrors(release, now);
-            int threshold = defaultValue(release.getRollbackErrorThreshold(), 10);
-            if (errorCount < threshold) continue;
-
             try {
-                revoke(release.getId());
+                long errorCount = countProductionErrors(release, now);
+                int threshold = defaultValue(release.getRollbackErrorThreshold(), 10);
+                if (errorCount < threshold) continue;
+
+                // 每个版本独立提交。已被其他节点撤回或已关闭自动回滚时，无需重复告警。
+                if (!revokePublished(release.getId(), true)) continue;
                 log.warn("应用版本达到自动回滚异常阈值，已撤回。releaseId={}, versionCode={}, errorCount={}, threshold={}",
                         release.getId(), release.getVersionCode(), errorCount, threshold);
             } catch (RuntimeException error) {
